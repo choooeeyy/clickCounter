@@ -171,6 +171,39 @@
   #count.bump-up { transform: scale(1.1); color: #4ade80; }
   #count.bump-down { transform: scale(1.1); color: #f87171; }
 
+  .timer-row {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 14px 0 0;
+  }
+  .timer-row .timer-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #4ade80;
+    animation: timerPulse 1.4s ease-in-out infinite;
+  }
+  @keyframes timerPulse {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+  }
+  .timer-label {
+    color: #64748b;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    font-weight: 600;
+  }
+  .timer-value {
+    color: #cbd5e1;
+    font-size: 14px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+
   .meta {
     color: #64748b;
     font-size: 13px;
@@ -366,6 +399,13 @@
         <p id="count">0</p>
         <button class="stepper plus" id="plusBtn">+</button>
       </div>
+
+      <div class="timer-row" id="timerRow">
+        <span class="timer-dot"></span>
+        <span class="timer-label">Time on task</span>
+        <span class="timer-value" id="timerValue">0:00</span>
+      </div>
+
       <div class="meta" id="meta"><span class="detail-text"></span></div>
       <button class="primary" id="actionBtn">End<span class="detail-text"> Interval 1</span></button>
       <div class="btn-row">
@@ -417,6 +457,7 @@
   const STORAGE_KEY = "shift-state-manual";
   const TYPES = ["confirmation", "coverage", "box"];
   const TYPE_LABEL = { confirmation: "Confirmation", coverage: "Coverage", box: "Box" };
+  const TIMER_TYPES = ["confirmation", "coverage"]; // Box has no per-click timer
 
   const countEl = document.getElementById("count");
   const metaEl = document.getElementById("meta");
@@ -443,11 +484,13 @@
   const typeButtons = typeRow.querySelectorAll(".type-btn");
   const otherTypeRow = document.getElementById("otherTypeRow");
   const otherTypeRowDone = document.getElementById("otherTypeRowDone");
+  const timerRow = document.getElementById("timerRow");
+  const timerValueEl = document.getElementById("timerValue");
 
   const POD_START_TIMES = { "0": "9:00 AM", "1": "9:00 AM" };
 
   function freshTypeData() {
-    return { liveCount: 0, startTime: null, intervals: [] };
+    return { liveCount: 0, startTime: null, intervals: [], timer: { accumulated: 0, resumedAt: null } };
   }
 
   // phase and currentInterval are SHARED across Confirmation/Coverage/Box —
@@ -472,6 +515,50 @@
   function fmtDate(iso) {
     const d = iso ? new Date(iso) : new Date();
     return d.toLocaleDateString();
+  }
+
+  // --- Per-type "time on task" stopwatch (Confirmation & Coverage only) ---
+  // Counts seconds since the last + tap on that type, resets to 0 on every +,
+  // and only ticks while that type's tab is the one currently being viewed.
+  function getElapsedSeconds(type) {
+    const t = track(type);
+    const timer = t.timer || { accumulated: 0, resumedAt: null };
+    let secs = timer.accumulated || 0;
+    if (timer.resumedAt) secs += (Date.now() - new Date(timer.resumedAt).getTime()) / 1000;
+    return Math.max(0, Math.floor(secs));
+  }
+
+  function resetTimer(type) {
+    if (!TIMER_TYPES.includes(type)) return;
+    track(type).timer = { accumulated: 0, resumedAt: new Date().toISOString() };
+  }
+
+  function pauseTimer(type) {
+    if (!TIMER_TYPES.includes(type)) return;
+    const t = track(type);
+    if (t.timer && t.timer.resumedAt) {
+      const elapsed = (Date.now() - new Date(t.timer.resumedAt).getTime()) / 1000;
+      t.timer.accumulated = (t.timer.accumulated || 0) + elapsed;
+      t.timer.resumedAt = null;
+    }
+  }
+
+  function resumeTimer(type) {
+    if (!TIMER_TYPES.includes(type)) return;
+    const t = track(type);
+    if (!t.timer) t.timer = { accumulated: 0, resumedAt: null };
+    if (!t.timer.resumedAt) t.timer.resumedAt = new Date().toISOString();
+  }
+
+  function formatTimer(totalSeconds) {
+    const m = Math.floor(totalSeconds / 60);
+    const s = totalSeconds % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function updateTimerDisplay() {
+    if (!TIMER_TYPES.includes(state.activeType)) return;
+    timerValueEl.textContent = formatTimer(getElapsedSeconds(state.activeType));
   }
 
   function flashSaveIndicator(text) {
@@ -672,6 +759,13 @@
         : `<span class="detail-text"> </span>`;
     }
 
+    if (TIMER_TYPES.includes(state.activeType)) {
+      timerRow.style.display = "flex";
+      updateTimerDisplay();
+    } else {
+      timerRow.style.display = "none";
+    }
+
     actionBtn.innerHTML = state.currentInterval >= 3 ? `End<span class="detail-text"> of Shift</span>` : `End<span class="detail-text"> Interval ${state.currentInterval}</span>`;
     actionBtn.disabled = false;
     plusBtn.disabled = false;
@@ -736,6 +830,7 @@
     const t = track();
     if (!t.startTime) t.startTime = new Date().toISOString();
     t.liveCount += 1;
+    resetTimer(state.activeType);
     playClickSound("up");
     render();
     bump("up");
@@ -837,13 +932,16 @@
       currentInterval: 1,
       types: { confirmation: freshTypeData(), coverage: freshTypeData(), box: freshTypeData() }
     };
+    resumeTimer(state.activeType);
     await saveState();
     render();
   }
 
   function setActiveType(type) {
     if (!TYPES.includes(type) || type === state.activeType) return;
+    pauseTimer(state.activeType);
     state.activeType = type;
+    resumeTimer(type);
     scheduleSave();
     render();
   }
@@ -858,7 +956,6 @@
     const confTotal = confIntervals.reduce((s, iv) => s + iv.count, 0);
     const covTotal = covIntervals.reduce((s, iv) => s + iv.count, 0);
     const boxTotal = boxIntervals.reduce((s, iv) => s + iv.count, 0);
-    const total = confTotal + covTotal + boxTotal;
 
     const allTimes = [...confIntervals, ...covIntervals, ...boxIntervals];
     const starts = allTimes.map(iv => iv.startTime).filter(Boolean).sort();
@@ -916,7 +1013,15 @@
 
   (function init() {
     loadState();
+    // Discard any elapsed wall-clock time from while the page was closed —
+    // only credit time that happens while the app is actually open.
+    TYPES.forEach(ty => {
+      if (!state.types[ty].timer) state.types[ty].timer = { accumulated: 0, resumedAt: null };
+      else state.types[ty].timer.resumedAt = null;
+    });
+    resumeTimer(state.activeType);
     render();
+    setInterval(updateTimerDisplay, 1000);
     saveIndicator.textContent = "Progress saved automatically";
   })();
 </script>
