@@ -253,7 +253,7 @@
   button.primary:hover { background: #16a34a; }
   button.primary:disabled { background: #334155; color: #64748b; cursor: not-allowed; }
 
-  .btn-row { margin-top: 14px; display: flex; gap: 10px; justify-content: center; }
+  .btn-row { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
   button.secondary {
     background: transparent;
     color: #64748b;
@@ -380,6 +380,23 @@
     cursor: pointer;
   }
   .eod-close:hover { color: #e2e8f0; }
+
+  .history-modal { max-width: 380px; max-height: 90vh; overflow-y: auto; }
+  .history-title {
+    color: #94a3b8;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    text-align: center;
+    margin: 0 0 4px;
+  }
+  .history-sub { color: #64748b; font-size: 12px; text-align: center; margin-bottom: 14px; }
+  .history-modal table { margin-top: 4px; }
+  .history-modal th, .history-modal td { padding: 8px 6px; font-size: 13px; }
+  .history-modal tfoot td { font-size: 14px; padding-top: 10px; }
+  .history-actions { display: flex; gap: 10px; margin-top: 16px; }
+  .history-actions button { flex: 1; }
 </style>
 </head>
 <body>
@@ -426,6 +443,7 @@
       <div class="meta" id="meta"><span class="detail-text"></span></div>
       <button class="primary" id="actionBtn">End<span class="detail-text"> Interval 1</span></button>
       <div class="btn-row">
+        <button class="secondary history-btn" type="button" style="display:none;">Previous Shift</button>
         <button class="secondary danger" id="resetBtn">Reset Shift</button>
       </div>
 
@@ -456,6 +474,7 @@
       <div id="otherTypeRowDone"></div>
       <div class="btn-row" style="margin-top:20px; flex-direction:column; gap:10px;">
         <button class="secondary" id="eodSummaryBtn">EOD Summary</button>
+        <button class="secondary history-btn" type="button" style="display:none;">Previous Shift</button>
         <button class="secondary" id="editIntervalBtn">Edit EOD</button>
         <button class="secondary danger" id="newShiftBtn">Start New Shift</button>
       </div>
@@ -467,6 +486,18 @@
       <button class="eod-close" id="eodCloseBtn">&times;</button>
       <pre id="eodText" class="eod-text"></pre>
       <button class="secondary eod-copy-btn" id="eodCopyBtn">Copy</button>
+    </div>
+  </div>
+
+  <div id="historyOverlay" class="eod-overlay" style="display:none;">
+    <div class="eod-modal history-modal">
+      <button class="eod-close" id="historyCloseBtn">&times;</button>
+      <h2 class="history-title">Previous Shift</h2>
+      <div class="history-sub" id="historySub"></div>
+      <div id="historyBody"></div>
+      <div class="history-actions">
+        <button class="secondary" id="historyCopyBtn" type="button">Copy EOD</button>
+      </div>
     </div>
   </div>
 
@@ -505,6 +536,11 @@
   const timerValueEl = document.getElementById("timerValue");
   const timerEyeBtn = document.getElementById("timerEyeBtn");
   const timerEyeIcon = document.getElementById("timerEyeIcon");
+  const historyBtns = document.querySelectorAll(".history-btn");
+  const historyOverlay = document.getElementById("historyOverlay");
+  const historyBodyEl = document.getElementById("historyBody");
+  const historySubEl = document.getElementById("historySub");
+  const historyCopyBtn = document.getElementById("historyCopyBtn");
 
   const EYE_OPEN_PATH = `<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"></path><circle cx="12" cy="12" r="3"></circle>`;
   const EYE_OFF_PATH = `<path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.8 21.8 0 0 1 5.17-6.13M9.9 4.24A10.6 10.6 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-3.22 4.44M14.12 14.12a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line>`;
@@ -525,6 +561,7 @@
     phase: "notStarted",       // notStarted -> running -> ... -> done
     currentInterval: 1,
     timerVisible: true,
+    previousShift: null,       // snapshot of the last finished shift (only one is kept)
     types: { confirmation: freshTypeData(), coverage: freshTypeData(), box: freshTypeData() }
   };
 
@@ -827,9 +864,15 @@
     });
   }
 
+  function renderHistoryButtons() {
+    const has = !!state.previousShift;
+    historyBtns.forEach(b => { b.style.display = has ? "" : "none"; });
+  }
+
   function render() {
     renderPodSelect();
     renderTypeButtons();
+    renderHistoryButtons();
     if (state.phase === "done") renderSummary();
     else renderLive();
   }
@@ -961,15 +1004,43 @@
     render();
   }
 
+  function buildShiftSnapshot() {
+    const now = new Date().toISOString();
+    const partial = state.phase !== "done";
+    const snap = { savedAt: now, pod: String(state.pod ?? "0"), partial, types: {} };
+    let hasData = false;
+    TYPES.forEach(ty => {
+      const t = state.types[ty];
+      snap.types[ty] = t.intervals.map(iv => ({
+        number: iv.number, startTime: iv.startTime, endTime: iv.endTime, count: iv.count
+      }));
+      // A shift reset mid-way: keep the in-progress interval's count too.
+      if (partial && t.liveCount > 0) {
+        snap.types[ty].push({ number: state.currentInterval, startTime: t.startTime || now, endTime: now, count: t.liveCount });
+      }
+      if (snap.types[ty].length > 0) hasData = true;
+    });
+    return hasData ? snap : null;
+  }
+
   async function resetShift() {
-    if (!confirm("Reset the current shift? This clears all recorded intervals for Confirmation, Coverage and Box.")) return;
+    const wasDone = state.phase === "done";
+    const msg = wasDone
+      ? "Start a new shift? The finished shift will be saved as your Previous Shift (replacing any older one)."
+      : "Reset the current shift? Everything recorded so far will be saved as your Previous Shift (replacing any older one), then the counters start fresh.";
+    if (!confirm(msg)) return;
     const keepPod = state.pod ?? "0";
     const keepType = state.activeType ?? "confirmation";
+    const keepVisible = state.timerVisible !== false;
+    // Save whatever was recorded (finished or reset early); an empty shift keeps the old record.
+    const prev = buildShiftSnapshot() || state.previousShift || null;
     state = {
       pod: keepPod,
       activeType: keepType,
       phase: "notStarted",
       currentInterval: 1,
+      timerVisible: keepVisible,
+      previousShift: prev,
       types: { confirmation: freshTypeData(), coverage: freshTypeData(), box: freshTypeData() }
     };
     resumeTimer(state.activeType);
@@ -1018,6 +1089,69 @@
 
   function closeEodSummary() { eodOverlay.style.display = "none"; }
 
+  // --- Previous shift record (read-only, only the last finished shift) ---
+  function snapSum(snap, ty) {
+    return (snap.types[ty] || []).reduce((s, iv) => s + iv.count, 0);
+  }
+
+  function snapshotEodText(snap) {
+    const all = TYPES.flatMap(ty => snap.types[ty] || []);
+    const starts = all.map(iv => iv.startTime).filter(Boolean).sort();
+    const ends = all.map(iv => iv.endTime).filter(Boolean).sort();
+    return [
+      `EOD OOS CWH POD ${snap.pod}`,
+      fmtDate(starts[0] || snap.savedAt),
+      `Time Started : ${POD_START_TIMES[snap.pod] || POD_START_TIMES["0"]}`,
+      `Time Finished : ${fmtTime(ends[ends.length - 1])}`,
+      `Total Confirmation Task: ${snapSum(snap, "confirmation")}`,
+      `Total Coverage Task: ${snapSum(snap, "coverage")}`,
+      `Total Drawn Box: ${snapSum(snap, "box")}`
+    ].join("\n");
+  }
+
+  function openHistory() {
+    const snap = state.previousShift;
+    if (!snap) return;
+    const countFor = (ty, n) => {
+      const iv = (snap.types[ty] || []).find(x => x.number === n);
+      return iv ? iv.count : "–";
+    };
+    const rows = [1, 2, 3].map(n =>
+      `<tr><td>${n === 3 ? "EOD" : "Interval " + n}</td><td>${countFor("confirmation", n)}</td><td>${countFor("coverage", n)}</td></tr>`
+    ).join("");
+    const starts = TYPES.flatMap(ty => snap.types[ty] || []).map(iv => iv.startTime).filter(Boolean).sort();
+    historySubEl.textContent = `${fmtDate(starts[0] || snap.savedAt)} · Pod ${snap.pod}` + (snap.partial ? " · reset before end of shift" : "");
+    historyBodyEl.innerHTML =
+      `<table><thead><tr><th>Interval</th><th>Confirm</th><th>Cover</th></tr></thead>` +
+      `<tbody>${rows}</tbody>` +
+      `<tfoot><tr><td>Total</td><td>${snapSum(snap, "confirmation")}</td><td>${snapSum(snap, "coverage")}</td></tr></tfoot></table>` +
+      `<div class="type-total-row" style="margin-top:12px;"><span>Box (whole shift)</span><b>${snapSum(snap, "box")}</b></div>`;
+    historyCopyBtn.textContent = "Copy EOD";
+    historyOverlay.style.display = "flex";
+  }
+
+  function closeHistory() { historyOverlay.style.display = "none"; }
+
+  async function copyHistoryText() {
+    if (!state.previousShift) return;
+    const text = snapshotEodText(state.previousShift);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const temp = document.createElement("textarea");
+      temp.value = text;
+      temp.style.position = "fixed";
+      temp.style.opacity = "0";
+      document.body.appendChild(temp);
+      temp.focus();
+      temp.select();
+      try { document.execCommand("copy"); } catch (err) { console.warn("Copy failed:", err); }
+      document.body.removeChild(temp);
+    }
+    historyCopyBtn.textContent = "Copied!";
+    setTimeout(() => { historyCopyBtn.textContent = "Copy EOD"; }, 1500);
+  }
+
   async function copyEodText() {
     const text = eodTextEl.textContent;
     try {
@@ -1051,10 +1185,15 @@
   podSelect.addEventListener("change", () => { state.pod = podSelect.value; scheduleSave(); });
   typeButtons.forEach(btn => btn.addEventListener("click", () => setActiveType(btn.dataset.type)));
   timerEyeBtn.addEventListener("click", toggleTimerVisible);
+  historyBtns.forEach(b => b.addEventListener("click", openHistory));
+  document.getElementById("historyCloseBtn").addEventListener("click", closeHistory);
+  historyCopyBtn.addEventListener("click", copyHistoryText);
+  historyOverlay.addEventListener("click", (e) => { if (e.target === historyOverlay) closeHistory(); });
 
   (function init() {
     loadState();
- 
+    // Discard any elapsed wall-clock time from while the page was closed —
+    // only credit time that happens while the app is actually open.
     TYPES.forEach(ty => {
       if (!state.types[ty].timer) state.types[ty].timer = { accumulated: 0, resumedAt: null };
       else state.types[ty].timer.resumedAt = null;
