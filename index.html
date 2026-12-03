@@ -313,7 +313,6 @@
     .pod-row { margin-bottom: 14px; }
     .type-row { margin-bottom: 18px; }
     .type-btn { font-size: 12px; padding: 8px 6px; }
-    .type-btn[data-type="box"] { flex: 1 1 100%; margin-top: 4px; }
     .type-label-full { display: none; }
     .type-label-short { display: inline; }
     .dots { gap: 6px; margin-bottom: 18px; }
@@ -415,7 +414,6 @@
     <div class="type-row" id="typeRow">
       <button class="type-btn" data-type="confirmation" type="button"><span class="type-label-full">Confirmation</span><span class="type-label-short">Confirm</span><span class="badge" style="display:none;"></span></button>
       <button class="type-btn" data-type="coverage" type="button"><span class="type-label-full">Coverage</span><span class="type-label-short">Cover</span><span class="badge" style="display:none;"></span></button>
-      <button class="type-btn" data-type="box" type="button"><span class="type-label-full">Box</span><span class="type-label-short">Box</span><span class="badge" style="display:none;"></span></button>
     </div>
 
     <div class="dots" id="dots">
@@ -503,9 +501,9 @@
 
 <script>
   const STORAGE_KEY = "shift-state-manual";
-  const TYPES = ["confirmation", "coverage", "box"];
-  const TYPE_LABEL = { confirmation: "Confirmation", coverage: "Coverage", box: "Box" };
-  const TIMER_TYPES = ["confirmation", "coverage"]; // Box has no per-click timer
+  const TYPES = ["confirmation", "coverage"];
+  const TYPE_LABEL = { confirmation: "Confirmation", coverage: "Coverage" };
+  const TIMER_TYPES = ["confirmation", "coverage"];
 
   const countEl = document.getElementById("count");
   const metaEl = document.getElementById("meta");
@@ -551,10 +549,8 @@
     return { liveCount: 0, startTime: null, intervals: [], timer: { accumulated: 0, resumedAt: null } };
   }
 
-  // phase and currentInterval are SHARED across Confirmation/Coverage/Box —
-  // ending an interval ends it for Confirmation and Coverage at the same time.
-  // Box has no per-interval concept: it keeps accumulating across intervals
-  // 1, 2 and 3, and only gets locked into a record when End of Shift is hit.
+  // phase and currentInterval are SHARED across Confirmation and Coverage —
+  // ending an interval ends it for both at the same time.
   let state = {
     pod: "0",
     activeType: "confirmation",
@@ -562,7 +558,7 @@
     currentInterval: 1,
     timerVisible: true,
     previousShift: null,       // snapshot of the last finished shift (only one is kept)
-    types: { confirmation: freshTypeData(), coverage: freshTypeData(), box: freshTypeData() }
+    types: { confirmation: freshTypeData(), coverage: freshTypeData() }
   };
 
   function track(type) { return state.types[type || state.activeType]; }
@@ -692,8 +688,7 @@
               liveCount: parsed.types.coverage?.liveCount ?? 0,
               startTime: parsed.types.coverage?.startTime ?? null,
               intervals: parsed.types.coverage?.intervals ?? []
-            },
-            box: freshTypeData()
+            }
           }
         };
       } else if (parsed.types && parsed.types.confirmation) {
@@ -701,7 +696,7 @@
         state = parsed;
         if (!TYPES.includes(state.activeType)) state.activeType = "confirmation";
         if (!state.types.coverage) state.types.coverage = freshTypeData();
-        if (!state.types.box) state.types.box = freshTypeData();
+        delete state.types.box; // Box option was removed
         if (typeof state.timerVisible !== "boolean") state.timerVisible = true;
       } else if (parsed.phase) {
         // Oldest single-track format.
@@ -712,8 +707,7 @@
           currentInterval: parsed.currentInterval ?? 1,
           types: {
             confirmation: { liveCount: parsed.liveCount ?? 0, startTime: parsed.startTime ?? null, intervals: parsed.intervals ?? [] },
-            coverage: freshTypeData(),
-            box: freshTypeData()
+            coverage: freshTypeData()
           }
         };
       }
@@ -745,22 +739,18 @@
 
   function renderCompletedTable() {
     const t = track();
-    if (state.activeType === "box") {
+    const showTable = t.intervals.length > 0 || state.phase === "running";
+    if (!showTable) {
       completedTable.style.display = "none";
     } else {
-      const showTable = t.intervals.length > 0 || state.phase === "running";
-      if (!showTable) {
-        completedTable.style.display = "none";
-      } else {
-        completedBody.innerHTML = "";
-        t.intervals.forEach(iv => {
-          const row = document.createElement("tr");
-          row.innerHTML = `<td>Interval ${iv.number}</td><td>${fmtTime(iv.startTime)}</td><td>${fmtTime(iv.endTime)}</td><td>${iv.count}</td>`;
-          completedBody.appendChild(row);
-        });
-        partialTotalEl.textContent = trackTotal(t);
-        completedTable.style.display = "table";
-      }
+      completedBody.innerHTML = "";
+      t.intervals.forEach(iv => {
+        const row = document.createElement("tr");
+        row.innerHTML = `<td>Interval ${iv.number}</td><td>${fmtTime(iv.startTime)}</td><td>${fmtTime(iv.endTime)}</td><td>${iv.count}</td>`;
+        completedBody.appendChild(row);
+      });
+      partialTotalEl.textContent = trackTotal(t);
+      completedTable.style.display = "table";
     }
 
     const others = TYPES.filter(ty => ty !== state.activeType);
@@ -768,7 +758,7 @@
       otherTypeRow.style.display = "flex";
       otherTypeRow.innerHTML = others.map(ty => {
         const ot = track(ty);
-        const suffix = ty === "box" ? " · whole shift" : " (this interval)";
+        const suffix = " (this interval)";
         return `<div class="type-total-row"><span>${TYPE_LABEL[ty]}${suffix}</span><b>${ot.liveCount}</b></div>`;
       }).join("");
     } else {
@@ -824,16 +814,11 @@
     summaryView.style.display = "none";
     renderCompletedTable();
 
-    if (state.activeType === "box") {
-      countEl.textContent = String(t.liveCount);
-      metaEl.innerHTML = `<span class="detail-text">Box counts across the whole shift — locks in at End of Shift</span>`;
-    } else {
-      const prev = t.intervals.length > 0 ? t.intervals[t.intervals.length - 1] : null;
-      countEl.textContent = String(t.liveCount);
-      metaEl.innerHTML = (state.phase === "notStarted" && prev)
-        ? `Interval ${prev.number} ended at <b>${fmtTime(prev.endTime)}</b> <span class="detail-text">· Tap + to start Interval ${state.currentInterval}</span>`
-        : `<span class="detail-text"> </span>`;
-    }
+    const prev = t.intervals.length > 0 ? t.intervals[t.intervals.length - 1] : null;
+    countEl.textContent = String(t.liveCount);
+    metaEl.innerHTML = (state.phase === "notStarted" && prev)
+      ? `Interval ${prev.number} ended at <b>${fmtTime(prev.endTime)}</b> <span class="detail-text">· Tap + to start Interval ${state.currentInterval}</span>`
+      : `<span class="detail-text"> </span>`;
 
     if (TIMER_TYPES.includes(state.activeType)) {
       timerRow.style.display = "flex";
@@ -937,17 +922,13 @@
     const isLastInterval = state.currentInterval >= 3;
     const conf = track("confirmation");
     const cov = track("coverage");
-    const box = track("box");
-    let confirmMsg = (isLastInterval ? `End of Shift — ` : `End Interval ${state.currentInterval} — `)
+    const confirmMsg = (isLastInterval ? `End of Shift — ` : `End Interval ${state.currentInterval} — `)
       + `Confirmation: ${conf.liveCount}, Coverage: ${cov.liveCount}`
-      + (isLastInterval ? `, Box: ${box.liveCount}` : "")
-      + `. This ends the interval for Confirmation and Coverage` + (isLastInterval ? ` and locks in the Box count.` : `.`);
+      + `. This ends the interval for both Confirmation and Coverage.`;
     if (!confirm(confirmMsg)) return;
 
     const endTime = new Date().toISOString();
     TYPES.forEach(type => {
-      // Box only records/resets once, at End of Shift — otherwise it keeps accumulating.
-      if (type === "box" && !isLastInterval) return;
       const t = track(type);
       const startTime = t.startTime || endTime;
       t.intervals.push({ number: state.currentInterval, startTime, endTime, count: t.liveCount });
@@ -969,15 +950,12 @@
     const conf = track("confirmation");
     if (conf.intervals.length === 0) return;
     const cov = track("coverage");
-    const box = track("box");
     const lastConf = conf.intervals[conf.intervals.length - 1];
     const lastCov = cov.intervals[cov.intervals.length - 1];
     const wasFinal = lastConf.number >= 3;
-    const lastBox = wasFinal ? box.intervals[box.intervals.length - 1] : null;
 
     const label = wasFinal ? "EOD" : `Interval ${lastConf.number}`;
-    let msg = `Reopen ${label} for editing? Confirmation: ${lastConf.count}, Coverage: ${lastCov ? lastCov.count : 0}`
-      + (wasFinal ? `, Box: ${lastBox ? lastBox.count : 0}` : "") + ".";
+    let msg = `Reopen ${label} for editing? Confirmation: ${lastConf.count}, Coverage: ${lastCov ? lastCov.count : 0}.`;
     if (state.phase === "done") msg += " This will undo the shift completion until you end it again.";
     if (!confirm(msg)) return;
 
@@ -991,13 +969,6 @@
       cov.liveCount = lastCov.count;
       cov.startTime = lastCov.startTime;
     }
-
-    if (wasFinal && lastBox) {
-      box.intervals.pop();
-      box.liveCount = lastBox.count;
-      box.startTime = lastBox.startTime;
-    }
-    // If this wasn't the final interval, Box wasn't touched when it ended, so leave it be.
 
     state.phase = "running";
     await saveState();
@@ -1041,7 +1012,7 @@
       currentInterval: 1,
       timerVisible: keepVisible,
       previousShift: prev,
-      types: { confirmation: freshTypeData(), coverage: freshTypeData(), box: freshTypeData() }
+      types: { confirmation: freshTypeData(), coverage: freshTypeData() }
     };
     resumeTimer(state.activeType);
     await saveState();
@@ -1063,12 +1034,10 @@
 
     const confIntervals = state.types.confirmation.intervals;
     const covIntervals = state.types.coverage.intervals;
-    const boxIntervals = state.types.box.intervals;
     const confTotal = confIntervals.reduce((s, iv) => s + iv.count, 0);
     const covTotal = covIntervals.reduce((s, iv) => s + iv.count, 0);
-    const boxTotal = boxIntervals.reduce((s, iv) => s + iv.count, 0);
 
-    const allTimes = [...confIntervals, ...covIntervals, ...boxIntervals];
+    const allTimes = [...confIntervals, ...covIntervals];
     const starts = allTimes.map(iv => iv.startTime).filter(Boolean).sort();
     const ends = allTimes.map(iv => iv.endTime).filter(Boolean).sort();
 
@@ -1079,7 +1048,7 @@
       `Time Finished : ${fmtTime(ends[ends.length - 1])}`,
       `Total Confirmation Task: ${confTotal}`,
       `Total Coverage Task: ${covTotal}`,
-      `Total Drawn Box: ${boxTotal}`
+      `Total Drawn Box: ${confTotal + covTotal}`
     ];
 
     eodTextEl.textContent = lines.join("\n");
@@ -1105,7 +1074,7 @@
       `Time Finished : ${fmtTime(ends[ends.length - 1])}`,
       `Total Confirmation Task: ${snapSum(snap, "confirmation")}`,
       `Total Coverage Task: ${snapSum(snap, "coverage")}`,
-      `Total Drawn Box: ${snapSum(snap, "box")}`
+      `Total Drawn Box: ${snapSum(snap, "confirmation") + snapSum(snap, "coverage")}`
     ].join("\n");
   }
 
@@ -1124,8 +1093,7 @@
     historyBodyEl.innerHTML =
       `<table><thead><tr><th>Interval</th><th>Confirm</th><th>Cover</th></tr></thead>` +
       `<tbody>${rows}</tbody>` +
-      `<tfoot><tr><td>Total</td><td>${snapSum(snap, "confirmation")}</td><td>${snapSum(snap, "coverage")}</td></tr></tfoot></table>` +
-      `<div class="type-total-row" style="margin-top:12px;"><span>Box (whole shift)</span><b>${snapSum(snap, "box")}</b></div>`;
+      `<tfoot><tr><td>Total</td><td>${snapSum(snap, "confirmation")}</td><td>${snapSum(snap, "coverage")}</td></tr></tfoot></table>`;
     historyCopyBtn.textContent = "Copy EOD";
     historyOverlay.style.display = "flex";
   }
